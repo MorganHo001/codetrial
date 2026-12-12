@@ -645,7 +645,18 @@ test("the Leave button releases the warning before tearing down the session", as
       guard.dispose();
     },
   };
+  const state = {
+    phase: "ending",
+    reportReceiving: false,
+    room: {
+      disconnect() {
+        calls.push("disconnect");
+        return Promise.resolve();
+      },
+    },
+  };
   const body = functionBody(source, "leaveRoom");
+  let rejectStop = true;
   const runtime = {};
   const leaveRoom = new Function(
     "globalThis",
@@ -660,25 +671,24 @@ test("the Leave button releases the warning before tearing down the session", as
     `${body}\n}\nreturn leaveRoom;`,
   )(
     runtime,
-    {
-      phase: "ending",
-      reportReceiving: false,
-      room: {
-        disconnect() {
-          calls.push("disconnect");
-          return Promise.resolve();
-        },
-      },
-    },
+    state,
     { finish: () => calls.push("finish") },
     beforeUnloadGuard,
     target,
     () => calls.push("stop-clock"),
     () => calls.push("stop-avatar"),
     () => calls.push("stop-media"),
-    { stop: async () => {} },
+    {
+      stop: async () => {
+        if (rejectStop) throw new Error("stop failed");
+      },
+    },
   );
 
+  await assert.rejects(leaveRoom(), /stop failed/);
+  rejectStop = false;
+  calls.length = 0;
+  runtime.CODETRIAL_LOBBY_PATH = "/index.html";
   await leaveRoom();
 
   assert.deepEqual(calls, [
@@ -687,13 +697,19 @@ test("the Leave button releases the warning before tearing down the session", as
     "disconnect",
     "stop-avatar",
     "stop-media",
-    "navigate:/",
+    "navigate:/index.html",
   ]);
   assert.equal(target.removed, 1);
 
-  runtime.CODETRIAL_LOBBY_PATH = "/index.html";
+  const completed = calls.length;
   await leaveRoom();
-  assert.equal(calls.at(-1), "navigate:/index.html");
+  assert.equal(calls.length, completed);
+  const { downloadReport } = loadInterview(["downloadReport"], {
+    state,
+    nodes: { report: { querySelector: () => ({}) } },
+  });
+  await downloadReport();
+  assert.ok(!state.downloadingReport);
 });
 
 test("Practice this enables after saving and handles report clicks", () => {

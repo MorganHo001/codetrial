@@ -1081,13 +1081,29 @@ const restoredFromHistory =
   performance.getEntriesByType("navigation")[0]?.type === "back_forward";
 let initialHistoryHash = window.location.hash;
 const initialHistoryInteraction = new AbortController();
-if (initialHistoryHash && !restoredFromHistory) {
+window.addEventListener("pagehide", () => {
+  const hash = window.location.hash;
+  if (
+    !nodes.history.hidden &&
+    (hash === "#attempt-history-title" ||
+      new URLSearchParams(hash.slice(1)).has("attempt"))
+  ) {
+    window.history.replaceState(
+      { ...window.history.state, attemptScroll: { hash, y: window.scrollY } },
+      "",
+    );
+  }
+});
+if (initialHistoryHash) {
   const options = {
     capture: true,
     once: true,
     signal: initialHistoryInteraction.signal,
   };
-  for (const type of ["scroll", "pointerdown", "keydown"]) {
+  // A native Back restoration can scroll before the report rows exist.
+  const events = ["pointerdown", "keydown", "wheel", "touchstart"];
+  if (!restoredFromHistory) events.push("scroll");
+  for (const type of events) {
     window.addEventListener(
       type,
       () => initialHistoryInteraction.abort(),
@@ -1524,6 +1540,8 @@ refreshHistory();
 function refreshHistory() {
   renderProblemAttempts([]);
   const generation = ++historyLoad;
+  const backHash =
+    generation === 1 && restoredFromHistory ? initialHistoryHash : "";
   historyRefreshing = generation > 1;
   historyReady = false;
   nodes.reportDeleteStatus.textContent = "";
@@ -1535,6 +1553,19 @@ function refreshHistory() {
     if (generation === historyLoad) {
       historyRefreshing = false;
       settle();
+      const offset = backHash ? window.history.state?.attemptScroll : null;
+      if (
+        backHash &&
+        offset?.hash === backHash &&
+        window.location.hash === backHash &&
+        !initialHistoryInteraction.signal.aborted &&
+        document.activeElement === document.body &&
+        progressNormalized.length &&
+        Number.isFinite(offset.y)
+      ) {
+        window.scrollTo({ top: offset.y, behavior: "instant" });
+      }
+      initialHistoryInteraction.abort();
     }
   });
 }
@@ -2599,7 +2630,6 @@ function showProgress(entries, suffix, uncheckedProblemIds = null) {
     !restoredFromHistory &&
     !initialHistoryInteraction.signal.aborted &&
     (focused === document.body || focused === null);
-  initialHistoryInteraction.abort();
   const destination =
     initialHistoryHash === window.location.hash ? initialHistoryHash : "";
   initialHistoryHash = "";

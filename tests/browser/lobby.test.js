@@ -15173,12 +15173,13 @@ for (const [fragment, count, expectedPage] of [
   }
 }
 
-for (const [fragment, count] of [
+for (const [fragment, count, userScroll = false] of [
   ["attempt-history-title", 1],
   ["attempt=saved-0", 11],
+  ["attempt=saved-0", 11, true],
 ]) {
   lobbyTest(
-    `Back restores scroll on a fresh load of #${fragment}`,
+    `Back restores scroll on a fresh load of #${fragment}${userScroll ? " unless the user scrolls" : ""}`,
     async (page) => {
       await seedSavedAttempts(page, count);
       const target = `${base}/#${fragment}`;
@@ -15186,7 +15187,11 @@ for (const [fragment, count] of [
       const rows = page.locator("#attempt-history > li");
       const saved = rows.filter({ hasText: "Saved attempt 0" });
       await saved.waitFor();
-      await page.evaluate(() => scrollTo(0, 0));
+      const offset = await saved.evaluate((row) => {
+        row.scrollIntoView({ block: "start" });
+        return scrollY;
+      });
+      assert.ok(offset > 0);
       await page.goto(`${base}/interview`);
 
       const release = holdHistory();
@@ -15200,13 +15205,34 @@ for (const [fragment, count] of [
           "back_forward",
         );
         assert.ok(await page.locator("#past-attempts-link").isHidden());
+        if (userScroll) {
+          await page.evaluate(() => {
+            window.addEventListener(
+              "wheel",
+              () => {
+                document.body.dataset.wheelReceived = "true";
+              },
+              { once: true },
+            );
+          });
+          await page.mouse.wheel(0, -1500);
+          await page.waitForFunction(
+            () =>
+              document.body.dataset.wheelReceived === "true" && scrollY === 0,
+            undefined,
+            { timeout: 5000 },
+          );
+        }
+        const expectedOffset = userScroll
+          ? await page.evaluate(() => scrollY)
+          : offset;
         release();
         await rows.first().waitFor();
         assert.equal(
           await page.locator("#attempt-page-status").textContent(),
           count === 11 ? "Page 2 of 2" : "Page 1 of 1",
         );
-        assert.equal(await page.evaluate(() => scrollY), 0);
+        assert.equal(await page.evaluate(() => scrollY), expectedOffset);
         assert.ok(await saved.isVisible());
         const heading = page.locator("#attempt-history-title");
         const open = saved.getByRole("button", { name: "Open report" });

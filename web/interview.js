@@ -612,6 +612,7 @@ const beforeUnloadGuard = createBeforeUnloadGuard(window);
 // module again. Recheck Strict preflight only when the existing unload policy
 // allows leaving: an active attempt or unsaved report must remain available.
 window.addEventListener("pageshow", (event) => {
+  if (event.persisted) state.leavingRoom = false;
   if (
     !strict ||
     !event.persisted ||
@@ -5186,8 +5187,9 @@ async function leaveRoom(practiceButton = null, destination = null) {
     await localRecording.stop();
     const path = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
     window.location.href = destination ? destination(path) : path;
-  } finally {
+  } catch (error) {
     state.leavingRoom = false;
+    throw error;
   }
 }
 
