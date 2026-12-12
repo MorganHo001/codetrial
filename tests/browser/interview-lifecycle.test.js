@@ -640,6 +640,7 @@ test("the Leave button releases the warning before tearing down the session", as
   target.location = location;
 
   const beforeUnloadGuard = {
+    setEnabled: guard.setEnabled,
     dispose() {
       calls.push("guard-off");
       guard.dispose();
@@ -647,6 +648,7 @@ test("the Leave button releases the warning before tearing down the session", as
   };
   const state = {
     phase: "ending",
+    workStarted: true,
     reportReceiving: false,
     room: {
       disconnect() {
@@ -656,6 +658,8 @@ test("the Leave button releases the warning before tearing down the session", as
     },
   };
   const body = functionBody(source, "leaveRoom");
+  const restore = functionBody(source, "restoreRoomDeparture");
+  const updateGuard = functionBody(source, "updateBeforeUnloadGuard");
   let rejectStop = true;
   const runtime = {};
   const leaveRoom = new Function(
@@ -668,7 +672,8 @@ test("the Leave button releases the warning before tearing down the session", as
     "stopAvatar",
     "stopLocalMedia",
     "localRecording",
-    `${body}\n}\nreturn leaveRoom;`,
+    "shouldWarnBeforeUnload",
+    `${body}\n}\n${restore}\n}\n${updateGuard}\n}\nreturn leaveRoom;`,
   )(
     runtime,
     state,
@@ -683,9 +688,12 @@ test("the Leave button releases the warning before tearing down the session", as
         if (rejectStop) throw new Error("stop failed");
       },
     },
+    shouldWarnBeforeUnload,
   );
 
   await assert.rejects(leaveRoom(), /stop failed/);
+  assert.equal(beforeUnloadEvent(target).defaultPrevented, true);
+  state.reportPersisted = true;
   rejectStop = false;
   calls.length = 0;
   runtime.CODETRIAL_LOBBY_PATH = "/index.html";
@@ -699,7 +707,7 @@ test("the Leave button releases the warning before tearing down the session", as
     "stop-media",
     "navigate:/index.html",
   ]);
-  assert.equal(target.removed, 1);
+  assert.equal(target.removed, 2);
 
   const completed = calls.length;
   await leaveRoom();
@@ -710,6 +718,39 @@ test("the Leave button releases the warning before tearing down the session", as
   });
   await downloadReport();
   assert.ok(!state.downloadingReport);
+});
+
+test("restoring an interview after departure reinstates its unload policy", () => {
+  const source = read("web/interview.js");
+  const listener = source.match(
+    /window\.addEventListener\("pageshow", \(event\) => \{[\s\S]+?\n\}\);/,
+  )[0];
+  const restoreDeparture = functionBody(source, "restoreRoomDeparture");
+  const updateGuard = functionBody(source, "updateBeforeUnloadGuard");
+  for (const reportPersisted of [false, true]) {
+    const target = new CountingTarget();
+    const state = { leavingRoom: true, workStarted: true, reportPersisted };
+    new Function(
+      "window",
+      "state",
+      "strict",
+      "beforeUnloadGuard",
+      "shouldWarnBeforeUnload",
+      `${listener}\n${restoreDeparture}\n}\n${updateGuard}\n}`,
+    )(
+      target,
+      state,
+      false,
+      createBeforeUnloadGuard(target),
+      shouldWarnBeforeUnload,
+    );
+
+    const restore = new Event("pageshow");
+    Object.defineProperty(restore, "persisted", { value: true });
+    target.dispatchEvent(restore);
+    assert.equal(state.leavingRoom, false);
+    assert.equal(beforeUnloadEvent(target).defaultPrevented, !reportPersisted);
+  }
 });
 
 test("Practice this enables after saving and handles report clicks", () => {

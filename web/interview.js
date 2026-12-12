@@ -612,7 +612,7 @@ const beforeUnloadGuard = createBeforeUnloadGuard(window);
 // module again. Recheck Strict preflight only when the existing unload policy
 // allows leaving: an active attempt or unsaved report must remain available.
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted) state.leavingRoom = false;
+  if (event.persisted && state.leavingRoom) restoreRoomDeparture();
   if (
     !strict ||
     !event.persisted ||
@@ -635,6 +635,11 @@ function updateBeforeUnloadGuard() {
       reportPersisted: state.reportPersisted,
     }),
   );
+}
+
+function restoreRoomDeparture() {
+  state.leavingRoom = false;
+  updateBeforeUnloadGuard();
 }
 
 const nodes = {
@@ -5186,9 +5191,17 @@ async function leaveRoom(practiceButton = null, destination = null) {
     stopLocalMedia();
     await localRecording.stop();
     const path = globalThis.CODETRIAL_LOBBY_PATH ?? "/";
-    window.location.href = destination ? destination(path) : path;
+    const url = destination ? destination(path) : path;
+    if (typeof window.navigation?.navigate === "function") {
+      // Stop can abort the return before it commits and leave this page active.
+      await window.navigation
+        .navigate(url)
+        .committed.catch(restoreRoomDeparture);
+    } else {
+      window.location.href = url;
+    }
   } catch (error) {
-    state.leavingRoom = false;
+    restoreRoomDeparture();
     throw error;
   }
 }

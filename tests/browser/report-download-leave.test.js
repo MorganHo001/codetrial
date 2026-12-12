@@ -12,12 +12,19 @@ import {
 let browser = null;
 let server = null;
 let base = "";
+let holdLobby = null;
 
 before(async () => {
   browser = await launchChromium();
   if (!browser) return;
   ({ server, base } = await startStaticServer({
     runtimeConfig: DEFAULT_RUNTIME_CONFIG,
+    handle(_request, response, url) {
+      if (url.pathname !== "/" || !holdLobby) return false;
+      holdLobby.resolve(response);
+      holdLobby = null;
+      return true;
+    },
   }));
 });
 
@@ -34,6 +41,7 @@ for (const {
   expectedPage,
   taskMode = false,
   localOnly = false,
+  cancelReturn = false,
 } of [
   {
     saveOrder: "before download",
@@ -41,6 +49,7 @@ for (const {
     count: 10,
     newerCount: 9,
     expectedPage: "Page 1 of 1",
+    cancelReturn: true,
   },
   {
     saveOrder: "before download",
@@ -89,7 +98,7 @@ for (const {
   },
 ]) {
   const lobbyPath = taskMode ? "/index.html" : "/";
-  test(`Done waits for export when saving finishes ${saveOrder} with ${count} attempts at ${limit} per page on ${lobbyPath}`, async (t) => {
+  test(`Done waits for export when saving finishes ${saveOrder} with ${count} attempts at ${limit} per page on ${lobbyPath}${cancelReturn ? " and can retry after Stop" : ""}`, async (t) => {
     if (!browser) return t.skip("playwright chromium unavailable");
     const page = await browser.newPage({ acceptDownloads: true });
     const saved = Promise.withResolvers();
@@ -232,10 +241,50 @@ for (const {
         await page.setViewportSize({ width: 375, height: 390 });
         await page.emulateMedia({ colorScheme: "dark" });
       }
-      const sessionRequestsBeforeDone = interviewSessionRequests;
-      await done.click();
       const lobby = new URL(lobbyPath, base);
       lobby.hash = new URLSearchParams({ attempt: savedReport.id }).toString();
+      const sessionRequestsBeforeDone = interviewSessionRequests;
+      if (cancelReturn) {
+        const pending = Promise.withResolvers();
+        holdLobby = pending;
+        let heldResponse;
+        const lobbyRequest = (request) =>
+          request.isNavigationRequest() &&
+          new URL(request.url()).pathname === lobbyPath;
+        let lobbyRequests = 0;
+        page.on("request", (request) => {
+          if (lobbyRequest(request)) lobbyRequests += 1;
+        });
+        const cdp = await page.context().newCDPSession(page);
+        try {
+          const returning = page.waitForRequest(lobbyRequest);
+          const downloadStarted = await page.evaluate(() => {
+            const done = document.querySelector("#done");
+            done.click();
+            done.click();
+            const download = document.querySelector("#download-report");
+            download.click();
+            return download.disabled;
+          });
+          await returning;
+          heldResponse = await pending.promise;
+          assert.equal(downloadStarted, false);
+          assert.equal(lobbyRequests, 1);
+          assert.equal(downloads.length, 1);
+
+          await cdp.send("Page.stopLoading");
+          const retriedDownload = page.waitForEvent("download", {
+            timeout: 5000,
+          });
+          await downloadButton.dispatchEvent("click");
+          assert.equal(await (await retriedDownload).failure(), null);
+        } finally {
+          holdLobby = null;
+          heldResponse?.destroy();
+          await cdp.detach();
+        }
+      }
+      await done.click();
       await page.waitForURL((url) => url.pathname !== "/interview.html");
       assert.equal(interviewSessionRequests, sessionRequestsBeforeDone);
       assert.equal(page.url(), lobby.href);
